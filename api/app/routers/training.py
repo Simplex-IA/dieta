@@ -407,12 +407,14 @@ def ctx_user_id(w: dict[str, Any]) -> str:
     return str(w["user_id"])
 
 
-async def _anterior(conn, user_id: str, exercise_id: str, exceto_workout: str) -> dict[str, Any] | None:
+async def _anterior(
+    conn, user_id: str, exercise_id: str, exceto_workout: str | None
+) -> dict[str, Any] | None:
     """As séries do mesmo exercício na última sessão anterior — o "quanto fiz da última vez"."""
     anterior = row(
         await conn.fetchrow(
             "SELECT w.id, w.date FROM workouts w JOIN workout_sets s ON s.workout_id = w.id"
-            " WHERE w.user_id = $1 AND s.exercise_id = $2 AND w.id <> $3 AND s.done"
+            " WHERE w.user_id = $1 AND s.exercise_id = $2 AND w.id IS DISTINCT FROM $3::uuid AND s.done"
             " GROUP BY w.id, w.date ORDER BY w.date DESC, w.created_at DESC LIMIT 1",
             user_id,
             exercise_id,
@@ -435,7 +437,7 @@ async def sugestao_para(
     conn, user_id: str, item: dict[str, Any], exceto_workout: str | None
 ) -> ProgressionSuggestion:
     """A meta da próxima sessão para um exercício da rotina: regra de progressão + última sessão."""
-    ultima = await _anterior(conn, user_id, str(item["exercise_id"]), exceto_workout or "")
+    ultima = await _anterior(conn, user_id, str(item["exercise_id"]), exceto_workout)
     previas = [
         WorkoutSet(
             exercise_id=str(item["exercise_id"]),
