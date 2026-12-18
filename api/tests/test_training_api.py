@@ -12,6 +12,7 @@ import uuid
 import httpx
 import pytest
 
+from app.deps import today_local
 from app.main import app
 
 from .test_conector import chama, conecta, nova_conta
@@ -30,7 +31,9 @@ async def client():
 
 async def test_rotina_guarda_progressao_e_sessao_nasce_pela_regra(client):
     _email, _tok, auth = await nova_conta(client)
-    supino = (await client.get("/training/exercises", params={"q": "Supino reto com barra"}, headers=auth)).json()[0]
+    supino = (
+        await client.get("/training/exercises", params={"q": "Supino reto com barra"}, headers=auth)
+    ).json()[0]
 
     r = await client.post(
         "/training/routines",
@@ -64,11 +67,31 @@ async def test_rotina_guarda_progressao_e_sessao_nasce_pela_regra(client):
     assert ruim.status_code == 422
 
     # ontem: fecha 3×10 com 60 kg (teto da faixa) → hoje a sessão nasce em 62,5 kg × 8
-    ontem = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
-    w1 = (await client.post("/training/workouts", headers=auth, json={"routine_id": rotina["id"], "date": ontem})).json()
+    ontem = (today_local() - datetime.timedelta(days=1)).isoformat()
+    w1 = (
+        await client.post(
+            "/training/workouts", headers=auth, json={"routine_id": rotina["id"], "date": ontem}
+        )
+    ).json()
     assert len(w1["exercises"][0]["sets"]) == 3
+    started_calendar = (
+        await client.get(
+            "/training/calendar", headers=auth, params={"year": int(ontem[:4]), "month": int(ontem[5:7])}
+        )
+    ).json()
+    started_day = next(day for day in started_calendar["days"] if day["date"] == ontem)
+    assert started_day["status"] == "rest" and not started_day["workout"]
     for serie in w1["exercises"][0]["sets"]:
-        await client.patch(f"/training/sets/{serie['id']}", headers=auth, json={"reps": 10, "load_kg": 60, "done": True})
+        await client.patch(
+            f"/training/sets/{serie['id']}", headers=auth, json={"reps": 10, "load_kg": 60, "done": True}
+        )
+    active_calendar = (
+        await client.get(
+            "/training/calendar", headers=auth, params={"year": int(ontem[:4]), "month": int(ontem[5:7])}
+        )
+    ).json()
+    active_day = next(day for day in active_calendar["days"] if day["date"] == ontem)
+    assert active_day["status"] == "done" and active_day["workout"]
     await client.patch(f"/training/workouts/{w1['id']}", headers=auth, json={"ended": True})
 
     w2 = (await client.post("/training/workouts", headers=auth, json={"routine_id": rotina["id"]})).json()
@@ -81,14 +104,18 @@ async def test_rotina_guarda_progressao_e_sessao_nasce_pela_regra(client):
 
 async def test_serie_que_supera_o_historico_volta_com_records(client):
     _email, _tok, auth = await nova_conta(client)
-    supino = (await client.get("/training/exercises", params={"q": "Supino reto com barra"}, headers=auth)).json()[0]
+    supino = (
+        await client.get("/training/exercises", params={"q": "Supino reto com barra"}, headers=auth)
+    ).json()[0]
     ontem = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
 
     # sessão 1 (ontem): primeira vez no exercício, então nenhuma série tem selo
     w1 = (await client.post("/training/workouts", headers=auth, json={"date": ontem})).json()
     w1 = (
         await client.post(
-            f"/training/workouts/{w1['id']}/sets", headers=auth, json={"exercise_id": supino["id"], "reps": 8, "load_kg": 80}
+            f"/training/workouts/{w1['id']}/sets",
+            headers=auth,
+            json={"exercise_id": supino["id"], "reps": 8, "load_kg": 80},
         )
     ).json()
     serie_antiga = w1["exercises"][0]["sets"][0]
@@ -149,9 +176,15 @@ def _records(w, exercicio):
 
 async def test_corte_do_historico_e_por_data_e_criacao(client):
     _email, _tok, auth = await nova_conta(client)
-    supino = (await client.get("/training/exercises", params={"q": "Supino reto com barra"}, headers=auth)).json()[0]["id"]
-    remada = (await client.get("/training/exercises", params={"q": "Remada curvada com barra"}, headers=auth)).json()[0]["id"]
-    agacho = (await client.get("/training/exercises", params={"q": "Agachamento livre"}, headers=auth)).json()[0]["id"]
+    supino = (
+        await client.get("/training/exercises", params={"q": "Supino reto com barra"}, headers=auth)
+    ).json()[0]["id"]
+    remada = (
+        await client.get("/training/exercises", params={"q": "Remada curvada com barra"}, headers=auth)
+    ).json()[0]["id"]
+    agacho = (
+        await client.get("/training/exercises", params={"q": "Agachamento livre"}, headers=auth)
+    ).json()[0]["id"]
     hoje = datetime.date.today()
     ontem = hoje - datetime.timedelta(days=1)
     anteontem = hoje - datetime.timedelta(days=2)
@@ -177,8 +210,12 @@ async def test_corte_do_historico_e_por_data_e_criacao(client):
 
 async def test_serie_sem_carga_ou_fora_do_brzycki_volta_com_1rm_nulo(client):
     _email, _tok, auth = await nova_conta(client)
-    supino = (await client.get("/training/exercises", params={"q": "Supino reto com barra"}, headers=auth)).json()[0]["id"]
-    w = await _sessao(client, auth, datetime.date.today(), [(supino, 10, 0), (supino, 40, 20), (supino, 10, 100)])
+    supino = (
+        await client.get("/training/exercises", params={"q": "Supino reto com barra"}, headers=auth)
+    ).json()[0]["id"]
+    w = await _sessao(
+        client, auth, datetime.date.today(), [(supino, 10, 0), (supino, 40, 20), (supino, 10, 100)]
+    )
     sem_carga, muitas_reps, normal = w["exercises"][0]["sets"]
     assert sem_carga["one_rm_kg"] is None and sem_carga["one_rm_brzycki_kg"] is None
     assert muitas_reps["one_rm_kg"] == 46.7  # Epley: 20 × 70 ÷ 30
@@ -201,8 +238,16 @@ async def test_ferramentas_de_treino_do_mcp(client):
         {
             "name": "Empurrar",
             "exercises": [
-                {"exercise": "Supino reto com barra", "sets": 3, "reps": 8, "progression": "triple",
-                 "rep_min": 8, "rep_max": 10, "set_min": 3, "set_max": 5},
+                {
+                    "exercise": "Supino reto com barra",
+                    "sets": 3,
+                    "reps": 8,
+                    "progression": "triple",
+                    "rep_min": 8,
+                    "rep_max": 10,
+                    "set_min": 3,
+                    "set_max": 5,
+                },
                 {"exercise": "Tríceps corda", "sets": 3, "reps": 12, "progression": "linear"},
             ],
         },
@@ -230,6 +275,132 @@ async def test_ferramentas_de_treino_do_mcp(client):
     assert not err and '"found":true' in txt and "next_target" in txt
     # rotina agora é só tríceps com progressão fixa: o texto traz a meta, com a carga de 30 kg
     assert "30" in txt
+
+
+async def test_calendario_presenca_manual_automatica_e_isolamento(client):
+    _email, _token, auth = await nova_conta(client)
+    today = today_local()
+    tomorrow = today + datetime.timedelta(days=1)
+    yesterday = today - datetime.timedelta(days=1)
+
+    schedule = await client.put(
+        "/training/calendar/schedule", headers=auth, json={"weekdays": [today.isoweekday()]}
+    )
+    assert schedule.status_code == 200, schedule.text
+    assert schedule.json()["effective_from"] == today.isoformat()
+    assert (
+        await client.put("/training/calendar/schedule", headers=auth, json={"weekdays": [1, 1]})
+    ).status_code == 422
+
+    calendar = (
+        await client.get(
+            "/training/calendar", headers=auth, params={"year": today.year, "month": today.month}
+        )
+    ).json()
+    current_day = next(day for day in calendar["days"] if day["date"] == today.isoformat())
+    assert current_day["status"] == "pending"
+
+    assert (
+        await client.put(f"/training/calendar/{tomorrow}/attendance", headers=auth, json={"attended": True})
+    ).status_code == 422
+    assert (
+        await client.put(f"/training/calendar/{yesterday}/planned", headers=auth, json={"planned": True})
+    ).status_code == 422
+
+    marked = await client.put(f"/training/calendar/{today}/attendance", headers=auth, json={"attended": True})
+    assert marked.status_code == 200 and marked.json() == {"manual": True, "attended": True}
+    assert (
+        await client.put(f"/training/calendar/{today}/attendance", headers=auth, json={"attended": True})
+    ).status_code == 200  # repetir não duplica
+    summary = (await client.get("/training/calendar/summary", headers=auth)).json()
+    assert summary["week"]["visits"] == 0
+    assert summary["month"]["planned_done"] == 0
+    assert summary["year"]["visits"] == 0
+    current = (
+        await client.get(
+            "/training/calendar", headers=auth, params={"year": today.year, "month": today.month}
+        )
+    ).json()
+    current_day = next(day for day in current["days"] if day["date"] == today.isoformat())
+    assert current_day["status"] == "pending" and current_day["manual"]
+
+    other_email, _, other_auth = await nova_conta(client)
+    assert other_email
+    other_summary = (await client.get("/training/calendar/summary", headers=other_auth)).json()
+    assert other_summary["week"]["visits"] == 0
+
+    workout = await client.post("/training/workouts", headers=auth, json={"date": today.isoformat()})
+    assert workout.status_code == 201, workout.text
+    finished = await client.patch(
+        f"/training/workouts/{workout.json()['id']}", headers=auth, json={"ended": True}
+    )
+    assert finished.status_code == 200, finished.text
+    second = await client.post("/training/workouts", headers=auth, json={"date": today.isoformat()})
+    assert second.status_code == 201, second.text
+    assert (
+        await client.patch(f"/training/workouts/{second.json()['id']}", headers=auth, json={"ended": True})
+    ).status_code == 200
+    cleared = await client.put(
+        f"/training/calendar/{today}/attendance", headers=auth, json={"attended": False}
+    )
+    assert cleared.status_code == 200 and cleared.json() == {"manual": False, "attended": True}
+    assert (await client.get("/training/calendar/summary", headers=auth)).json()["week"]["visits"] == 0
+    current = (
+        await client.get(
+            "/training/calendar", headers=auth, params={"year": today.year, "month": today.month}
+        )
+    ).json()
+    current_day = next(day for day in current["days"] if day["date"] == today.isoformat())
+    assert current_day["status"] == "pending" and current_day["workout"]
+
+    changed = await client.put(
+        "/training/calendar/schedule", headers=auth, json={"weekdays": [tomorrow.isoweekday()]}
+    )
+    assert changed.status_code == 200 and changed.json()["effective_from"] == tomorrow.isoformat()
+    calendar = (
+        await client.get(
+            "/training/calendar", headers=auth, params={"year": today.year, "month": today.month}
+        )
+    ).json()
+    assert next(day for day in calendar["days"] if day["date"] == today.isoformat())["planned"]
+    override = await client.put(
+        f"/training/calendar/{tomorrow}/planned", headers=auth, json={"planned": False}
+    )
+    assert override.status_code == 200
+    future_calendar = (
+        await client.get(
+            "/training/calendar", headers=auth, params={"year": tomorrow.year, "month": tomorrow.month}
+        )
+    ).json()
+    assert (
+        next(day for day in future_calendar["days"] if day["date"] == tomorrow.isoformat())["status"]
+        == "rest"
+    )
+    assert (await client.delete(f"/training/calendar/{tomorrow}/planned", headers=auth)).status_code == 200
+    future_calendar = (
+        await client.get(
+            "/training/calendar", headers=auth, params={"year": tomorrow.year, "month": tomorrow.month}
+        )
+    ).json()
+    assert (
+        next(day for day in future_calendar["days"] if day["date"] == tomorrow.isoformat())["status"]
+        == "pending"
+    )
+
+
+async def test_fuso_do_calendario_pode_ser_ajustado_pela_pessoa(client):
+    _email, _token, auth = await nova_conta(client)
+    current = await client.get("/auth/timezone", headers=auth)
+    assert current.status_code == 200 and current.json() == {"timezone": "America/Cuiaba"}
+
+    invalid = await client.patch("/auth/timezone", headers=auth, json={"timezone": "fuso-inexistente"})
+    assert invalid.status_code == 422
+    changed = await client.patch("/auth/timezone", headers=auth, json={"timezone": "Europe/London"})
+    assert changed.status_code == 200 and changed.json() == {"timezone": "Europe/London"}
+    assert (await client.get("/auth/timezone", headers=auth)).json() == {"timezone": "Europe/London"}
+
+    _other_email, _other_token, other_auth = await nova_conta(client)
+    assert (await client.get("/auth/timezone", headers=other_auth)).json() == {"timezone": "America/Cuiaba"}
 
 
 async def test_semente_de_exercicios_roda_duas_vezes_sem_duplicar(monkeypatch, capsys):
